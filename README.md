@@ -15,7 +15,7 @@ system bars, just the website. Remote control works through an on-screen pointer
 
 ## Install on the TV
 1. On the TV, install the free **Downloader** app (by AFTVnews) from the app store.
-2. Open it and enter the APK link above.
+2. Open it and type `eeman1113.github.io/tv-web-launcher` (it downloads the APK).
 3. Allow installing from unknown sources when asked, then install.
 4. "Hoichoi TV" appears on the home screen. Sign in once; it stays signed in.
 
