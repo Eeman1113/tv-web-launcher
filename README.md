@@ -1,6 +1,6 @@
 # Hoichoi TV launcher
 
-A tiny Android TV / projector app that opens https://hoichoi.tv full screen: no app bar, no
+A tiny Android TV / projector app (Android 4.4 and newer) that opens https://hoichoi.tv full screen: no app bar, no
 system bars, just the website. Remote control works through an on-screen pointer.
 
 **Download the APK:** https://github.com/Eeman1113/tv-web-launcher/releases/latest/download/hoichoi-tv.apk
@@ -15,7 +15,7 @@ system bars, just the website. Remote control works through an on-screen pointer
 
 ## Install on the TV
 1. On the TV, install the free **Downloader** app (by AFTVnews) from the app store.
-2. Open it and type `eeman1113.github.io/tv-web-launcher` (it downloads the APK).
+2. Open it and type `eeman1113.github.io/tv-web-launcher/hoichoi.apk`.
 3. Allow installing from unknown sources when asked, then install.
 4. "Hoichoi TV" appears on the home screen. Sign in once; it stays signed in.
 

@@ -9,15 +9,23 @@ android {
 
     defaultConfig {
         applicationId = "com.eeman.tvweb.hoichoi"
-        minSdk = 23
+        minSdk = 19
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         // The site this launcher opens. Change it to wrap a different site.
         buildConfigField("String", "START_URL", "\"https://hoichoi.tv/\"")
     }
 
     buildFeatures { buildConfig = true }
+
+    signingConfigs {
+        getByName("debug") {
+            // Old Android (< 7) only understands v1 (JAR) signatures.
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
 
     buildTypes {
         release {

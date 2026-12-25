@@ -1,7 +1,9 @@
 package com.eeman.tvweb
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 
 /**
@@ -60,7 +63,16 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         root = FrameLayout(this)
-        web = WebView(this)
+        web = try {
+            WebView(this)
+        } catch (e: Exception) {
+            setContentView(TextView(this).apply {
+                text = "This TV has no web engine (Android System WebView), so the app can't run."
+                textSize = 24f
+                setPadding(60, 60, 60, 60)
+            })
+            return
+        }
         cursor = CursorView(this)
         root.addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(cursor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -69,7 +81,7 @@ class MainActivity : Activity() {
 
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(web, true)
+            if (Build.VERSION.SDK_INT >= 21) setAcceptThirdPartyCookies(web, true)
         }
         web.settings.apply {
             javaScriptEnabled = true
@@ -80,7 +92,7 @@ class MainActivity : Activity() {
             useWideViewPort = true
             builtInZoomControls = false
             displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= 21) mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             // Desktop UA: the full site works with a pointer; the mobile site keeps
             // pushing an "open in app" page instead.
             userAgentString = DESKTOP_UA
@@ -98,24 +110,42 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ web clients
 
     private inner class Client : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            val scheme = request.url.scheme ?: return true
-            // Stay inside the app; ignore intent://, market:// and other app links.
-            return scheme != "http" && scheme != "https"
+        // Stay inside the app; ignore intent://, market:// and other app links.
+        private fun blocked(url: String?) = url == null || !(url.startsWith("http://") || url.startsWith("https://"))
+
+        @TargetApi(24)
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+            blocked(request.url.toString())
+
+        @Deprecated("Called on Android < 7")
+        override fun shouldOverrideUrlLoading(view: WebView, url: String?) = blocked(url)
+
+        @TargetApi(23)
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) showOffline(view)
         }
 
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (!request.isForMainFrame) return
-            offline = true
-            view.loadDataWithBaseURL(null, offlinePage(), "text/html", "utf-8", null)
+        @Deprecated("Called on Android < 6, main frame only")
+        override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) {
+            showOffline(view)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
-            CookieManager.getInstance().flush() // keep the login across restarts
+            flushCookies() // keep the login across restarts
         }
     }
 
+    private fun showOffline(view: WebView) {
+        offline = true
+        view.loadDataWithBaseURL(null, offlinePage(), "text/html", "utf-8", null)
+    }
+
+    private fun flushCookies() {
+        if (Build.VERSION.SDK_INT >= 21) CookieManager.getInstance().flush()
+    }
+
     private inner class Chrome : WebChromeClient() {
+        @TargetApi(21)
         override fun onPermissionRequest(request: PermissionRequest) {
             // Allow DRM (Widevine) so paid streams can play; refuse camera/mic.
             val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
@@ -146,6 +176,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ remote keys
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!::web.isInitialized) return super.dispatchKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
         when (event.keyCode) {
@@ -194,7 +225,8 @@ class MainActivity : Activity() {
     private fun onBackKey() {
         when {
             fullscreenView != null -> {
-                web.evaluateJavascript("document.fullscreenElement && document.exitFullscreen()", null)
+                web.evaluateJavascript("(function(){var d=document;if(d.exitFullscreen&&d.fullscreenElement){d.exitFullscreen();}" +
+                    "else if(d.webkitExitFullscreen){d.webkitExitFullscreen();}})()", null)
                 fullscreenCallback?.onCustomViewHidden()
             }
             offline -> finish()
@@ -259,8 +291,9 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ video helpers
 
     private fun togglePlay() = web.evaluateJavascript(
-        "(function(){var v=[...document.querySelectorAll('video')].find(e=>e.readyState>0)||document.querySelector('video');" +
-            "if(v){v.paused?v.play():v.pause();}})()", null)
+        "(function(){var vs=document.querySelectorAll('video'),v=null;" +
+            "for(var i=0;i<vs.length;i++){if(vs[i].readyState>0){v=vs[i];break;}}" +
+            "v=v||vs[0];if(v){if(v.paused){v.play();}else{v.pause();}}})()", null)
 
     private fun seek(seconds: Int) = web.evaluateJavascript(
         "(function(){var v=document.querySelector('video');if(v){v.currentTime=Math.max(0,v.currentTime+($seconds));}})()",
@@ -280,23 +313,24 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        CookieManager.getInstance().flush()
+        if (!::web.isInitialized) return
+        flushCookies()
         web.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        web.onResume()
+        if (::web.isInitialized) web.onResume()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        web.saveState(outState)
+        if (::web.isInitialized) web.saveState(outState)
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        web.destroy()
+        if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
 

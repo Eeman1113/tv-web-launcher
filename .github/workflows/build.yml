@@ -7,10 +7,19 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -22,8 +31,19 @@ jobs:
           gradle-version: "8.10.2"
       - name: Build release APK
         run: gradle :app:assembleRelease --no-daemon
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk hoichoi-tv.apk
+      - name: Check signatures (v1 is needed on Android < 7)
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
+          $APKSIGNER verify --verbose app/build/outputs/apk/release/app-release.apk | tee sig.txt
+          grep -q "v1 scheme (JAR signing): true" sig.txt
+          AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt | sort -V | tail -1)
+          $AAPT dump badging app/build/outputs/apk/release/app-release.apk | grep -E "sdkVersion|package:"
+      - name: Prepare files
+        run: |
+          mkdir -p site
+          cp app/build/outputs/apk/release/app-release.apk hoichoi-tv.apk
+          cp hoichoi-tv.apk site/hoichoi.apk
+          cp index.html site/index.html
       - uses: actions/upload-artifact@v4
         with:
           name: hoichoi-tv
@@ -34,4 +54,9 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest hoichoi-tv.apk --title "Hoichoi TV (build ${{ github.run_number }})" \
-            --notes "Android TV / projector launcher that opens https://hoichoi.tv full screen. Built from ${{ github.sha }}."
+            --notes "Android TV / projector launcher that opens https://hoichoi.tv full screen (Android 4.4+). Built from ${{ github.sha }}."
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
