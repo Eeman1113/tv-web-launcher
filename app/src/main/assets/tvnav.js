@@ -109,33 +109,55 @@
   }
 
   // ------------------------------------------------------------------ focus
-  function hover(el, on) {
-    var types = on ? ['pointerover', 'pointerenter', 'mouseover', 'mouseenter'] :
-                     ['pointerout', 'pointerleave', 'mouseout', 'mouseleave'];
-    for (var i = 0; i < types.length; i++) {
-      try { el.dispatchEvent(new MouseEvent(types[i], { bubbles: types[i].indexOf('enter') < 0 && types[i].indexOf('leave') < 0, view: window })); } catch (e) {}
+  function fire(el, type, bubbles) {
+    try { el.dispatchEvent(new MouseEvent(type, { bubbles: bubbles, cancelable: true, view: window })); } catch (e) {}
+  }
+
+  function chain(el) { var out = []; while (el && el.nodeType === 1) { out.push(el); el = el.parentElement; } return out; }
+
+  // Mimic the pointer moving from `from` to `to`: leave events on every ancestor of `from`
+  // that isn't shared with `to` (so menus that open on hover close again), then enter events.
+  function moveHover(from, to) {
+    var a = from ? chain(from) : [], b = to ? chain(to) : [], i;
+    if (from) { fire(from, 'pointerout', true); fire(from, 'mouseout', true); }
+    for (i = 0; i < a.length; i++) {
+      if (b.indexOf(a[i]) >= 0) break;
+      fire(a[i], 'pointerleave', false); fire(a[i], 'mouseleave', false);
+    }
+    if (to) {
+      fire(to, 'pointerover', true); fire(to, 'mouseover', true);
+      for (i = b.length - 1; i >= 0; i--) {
+        if (a.indexOf(b[i]) >= 0) continue;
+        fire(b[i], 'pointerenter', false); fire(b[i], 'mouseenter', false);
+      }
     }
   }
 
   function focusEl(el) {
-    if (cur && cur !== el) hover(cur, false);
+    if (cur !== el) moveHover(cur, el);
     cur = el;
     if (!el) { drawRing(); return; }
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); }
     catch (e) { el.scrollIntoView(false); }
     if (!editable(el) && el.focus) { try { el.focus({ preventScroll: true }); } catch (e) {} }
-    hover(el, true);
     drawRing();
     setTimeout(drawRing, 180);
     setTimeout(drawRing, 400);
   }
 
+  var PRIMARY = /^\s*(watch|play|resume|continue|start|দেখুন|চালান)/i;
+
   function firstTarget() {
-    var c = candidates(), best = null, bestScore = 1e12;
-    for (var i = 0; i < c.length; i++) {
-      var r = rectOf(c[i]);
+    var c = candidates(), best = null, bestScore = 1e12, i, r;
+    for (i = 0; i < c.length; i++) {
+      r = rectOf(c[i]);
       if (r.bottom < 0 || r.top > vh() || r.right < 0 || r.left > vw()) continue;
-      // Prefer big things in the upper-middle of the screen (e.g. "Watch Now").
+      if (PRIMARY.test(c[i].textContent || '') && r.width < vw() * 0.6) return c[i];
+    }
+    for (i = 0; i < c.length; i++) {
+      r = rectOf(c[i]);
+      if (r.bottom < 0 || r.top > vh() || r.right < 0 || r.left > vw()) continue;
+      if (r.left < vw() * 0.06 || r.width * r.height < 4000) continue; // skip side menu, logo, icons
       var score = Math.max(0, r.top) * 2 + Math.max(0, r.left) - Math.min(r.width * r.height, 60000) / 200;
       if (score < bestScore) { bestScore = score; best = c[i]; }
     }
@@ -165,7 +187,11 @@
         if (!(qc.y < cc.y && q.bottom <= r.top + r.height * 0.4)) continue;
         primary = Math.max(0, r.top - q.bottom); ortho = gap(r.left, r.right, q.left, q.right); drift = Math.abs(qc.x - cc.x);
       }
-      var score = primary + ortho * 3 + drift * 0.15;
+      var horizontal = dir === 'left' || dir === 'right';
+      var area = q.width * q.height;
+      var score = primary + ortho * (horizontal ? 12 : 3) + drift * (horizontal ? 0.6 : 0.15);
+      if (!horizontal && area < 3500) score += 160;          // icons and "View all" links
+      if (horizontal && ortho > Math.min(r.height, q.height) * 0.5) continue; // different row
       if (score < bestScore) { bestScore = score; best = el; }
     }
     return best;
