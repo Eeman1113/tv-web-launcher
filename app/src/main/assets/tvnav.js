@@ -245,15 +245,64 @@
     return bigVideo() || document.getElementsByTagName('video')[0] || null;
   }
 
-  function seek(s) {
+  // Prefer the site's own player buttons (they keep its UI and resume point in sync);
+  // fall back to driving the <video> element directly.
+  var PLAYER_BTN = {
+    play: /^(play|pause|resume)\b|play-?btn|play-?pause/i,
+    rew: /rewind|replay|back(ward)? ?10|skip ?back|-10/i,
+    ff: /forward|skip ?ahead|fwd|\+10/i
+  };
+
+  function wakePlayer() {
     var v = anyVideo(); if (!v) return;
-    v.currentTime = Math.max(0, Math.min((v.duration || 1e9) - 1, v.currentTime + s));
-    toast((s > 0 ? '⏩ +' : '⏪ ') + s + 's');
+    var r = rectOf(v), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    try { v.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, view: window, clientX: x, clientY: y })); } catch (e) {}
+  }
+
+  function playerButton(kind) {
+    var all = document.querySelectorAll('button,[role=button]'), re = PLAYER_BTN[kind];
+    for (var i = 0; i < all.length; i++) {
+      var b = all[i];
+      var label = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' +
+                  (b.getAttribute('data-testid') || '');
+      if (re.test(label)) return b;
+    }
+    return null;
+  }
+
+  function press(el) {
+    var r = rectOf(el), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'];
+    for (var i = 0; i < seq.length; i++) {
+      try { el.dispatchEvent(new MouseEvent(seq[i], { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 })); } catch (e) {}
+    }
+    try { el.click(); } catch (e) {}
+  }
+
+  function playerAction(kind, fallback) {
+    wakePlayer();
+    var b = playerButton(kind);
+    if (b) { press(b); return true; }
+    fallback();
+    return false;
+  }
+
+  function seek(s) {
+    playerAction(s > 0 ? 'ff' : 'rew', function () {
+      var v = anyVideo(); if (!v) return;
+      v.currentTime = Math.max(0, Math.min((v.duration || 1e9) - 1, v.currentTime + s));
+    });
+    toast((s > 0 ? '\u23E9 +' : '\u23EA ') + Math.abs(s) + 's');
   }
 
   function togglePlay() {
-    var v = anyVideo(); if (!v) return;
-    if (v.paused) { v.play(); toast('▶ Play'); } else { v.pause(); toast('⏸ Paused'); }
+    var v = anyVideo();
+    var wasPaused = v ? v.paused : true;
+    playerAction('play', function () {
+      if (!v) return;
+      if (v.paused) { v.play(); } else { v.pause(); }
+    });
+    toast(wasPaused ? '\u25B6 Play' : '\u23F8 Paused');
   }
 
   // ------------------------------------------------------------------ remote buttons
