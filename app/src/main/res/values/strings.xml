@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hoichoi TV</string>
+    <string name="press_back_again">Press Back again to exit</string>
+    <string name="offline">No internet connection. Press OK to try again.</string>
+</resources>

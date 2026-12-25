@@ -1,0 +1,38 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk hoichoi-tv.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hoichoi-tv
+          path: hoichoi-tv.apk
+      - name: Publish as the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest hoichoi-tv.apk --title "Hoichoi TV (build ${{ github.run_number }})" \
+            --notes "Android TV / projector launcher that opens https://hoichoi.tv full screen. Built from ${{ github.sha }}."
