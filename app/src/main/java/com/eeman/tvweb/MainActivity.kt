@@ -3,18 +3,17 @@ package com.eeman.tvweb
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.view.InputDevice
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -27,37 +26,25 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Full-screen web launcher for TV remotes: one WebView showing START_URL plus an on-screen
- * pointer driven by the D-pad, since most websites can't be navigated with arrow keys alone.
- *
- * Remote:  arrows move the pointer (hold to speed up, push past the top/bottom edge to scroll),
- *          OK clicks, Back goes back (twice on the home page to exit),
- *          Play/Pause toggles the video, Fast-forward/Rewind seek 10 s.
+ * Full-screen web launcher for TV remotes: one WebView showing START_URL with remote
+ * navigation injected from assets/tvnav.js. Arrows move a highlight between clickable
+ * things, OK opens, Back goes back; while a video fills the screen Left/Right seek and
+ * OK pauses.
  */
 class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var web: WebView
-    private lateinit var cursor: CursorView
+    private lateinit var navJs: String
 
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var offline = false
+    private var editing = false          // a text box on the page has focus
     private var lastBackPress = 0L
+    private var lastArrow = 0L
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var dirX = 0
-    private var dirY = 0
-    private var heldFrames = 0
-    private val mover = object : Runnable {
-        override fun run() {
-            if (dirX == 0 && dirY == 0) return
-            stepCursor()
-            handler.postDelayed(this, FRAME_MS)
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -73,9 +60,8 @@ class MainActivity : Activity() {
             })
             return
         }
-        cursor = CursorView(this)
+        navJs = assets.open("tvnav.js").bufferedReader().use { it.readText() }
         root.addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(cursor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         setContentView(root)
         hideSystemUi()
 
@@ -93,18 +79,51 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             if (Build.VERSION.SDK_INT >= 21) mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            // Desktop UA: the full site works with a pointer; the mobile site keeps
+            // Desktop UA: the full site has every feature; the mobile site keeps
             // pushing an "open in app" page instead.
             userAgentString = DESKTOP_UA
         }
         web.isFocusable = true
+        web.isFocusableInTouchMode = true
+        web.addJavascriptInterface(Bridge(), "TV")
         web.webViewClient = Client()
         web.webChromeClient = Chrome()
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState)
         else web.loadUrl(BuildConfig.START_URL)
+        web.requestFocus()
+    }
 
-        cursor.centre()
+    // ------------------------------------------------------------------ page <-> app
+
+    /** Called from tvnav.js when a text box gains or loses focus. */
+    private inner class Bridge {
+        @JavascriptInterface
+        fun setEditing(on: Boolean) {
+            runOnUiThread {
+                editing = on
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                if (on) {
+                    web.requestFocus()
+                    imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT)
+                } else {
+                    imm.hideSoftInputFromWindow(web.windowToken, 0)
+                    hideSystemUi()
+                }
+            }
+        }
+    }
+
+    private fun injectNav() = web.evaluateJavascript(navJs, null)
+
+    /** Send a remote button to the page; [onUnhandled] runs if the page didn't use it. */
+    private fun sendKey(name: String, onUnhandled: (() -> Unit)? = null) {
+        web.evaluateJavascript("window.__tv ? window.__tv.key('$name') : 'missing'") { result ->
+            when (result?.trim('"')) {
+                "missing" -> { injectNav(); web.postDelayed({ sendKey(name, onUnhandled) }, 120) }
+                "none" -> onUnhandled?.invoke()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ web clients
@@ -131,17 +150,9 @@ class MainActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
+            if (!offline) injectNav()
             flushCookies() // keep the login across restarts
         }
-    }
-
-    private fun showOffline(view: WebView) {
-        offline = true
-        view.loadDataWithBaseURL(null, offlinePage(), "text/html", "utf-8", null)
-    }
-
-    private fun flushCookies() {
-        if (Build.VERSION.SDK_INT >= 21) CookieManager.getInstance().flush()
     }
 
     private inner class Chrome : WebChromeClient() {
@@ -158,9 +169,8 @@ class MainActivity : Activity() {
             fullscreenView?.let { root.removeView(it) }
             fullscreenView = view
             fullscreenCallback = callback
-            root.addView(view, 1, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             web.visibility = View.GONE
-            cursor.hideNow()
             hideSystemUi()
         }
 
@@ -169,8 +179,18 @@ class MainActivity : Activity() {
             fullscreenView = null
             fullscreenCallback = null
             web.visibility = View.VISIBLE
+            web.requestFocus()
             hideSystemUi()
         }
+    }
+
+    private fun showOffline(view: WebView) {
+        offline = true
+        view.loadDataWithBaseURL(null, offlinePage(), "text/html", "utf-8", null)
+    }
+
+    private fun flushCookies() {
+        if (Build.VERSION.SDK_INT >= 21) CookieManager.getInstance().flush()
     }
 
     // ------------------------------------------------------------------ remote keys
@@ -179,57 +199,83 @@ class MainActivity : Activity() {
         if (!::web.isInitialized) return super.dispatchKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
-        when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (fullscreenView != null) {
-                    if (down && event.repeatCount == 0)
-                        seek(if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 10 else -10)
-                    return true
+
+        // Typing in a text box: let the box handle caret keys, OK and the keyboard.
+        if (editing) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> return super.dispatchKeyEvent(event)
+            }
+        }
+
+        val arrow = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            KeyEvent.KEYCODE_DPAD_UP -> "up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+            else -> null
+        }
+        if (arrow != null) {
+            if (down) {
+                val now = SystemClock.uptimeMillis()
+                // Holding an arrow repeats, but not faster than the page can follow.
+                if (event.repeatCount == 0 || now - lastArrow > REPEAT_MS) {
+                    lastArrow = now
+                    if (fullscreenView != null) fullscreenArrow(arrow) else sendKey(arrow)
                 }
-                val d = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-                if (down) startMove(dx = d) else if (up && dirX == d) stopMove(x = true)
-                return true
             }
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (fullscreenView != null) return true
-                val d = if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
-                if (down) startMove(dy = d) else if (up && dirY == d) stopMove(y = true)
-                return true
-            }
+            return true
+        }
+
+        when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                if (up) {
-                    when {
-                        offline -> retry()
-                        fullscreenView != null -> togglePlay()
-                        else -> click()
-                    }
+                if (up) when {
+                    offline -> retry()
+                    fullscreenView != null -> sendKey("playpause")
+                    else -> sendKey("ok")
                 }
                 return true
             }
-            KeyEvent.KEYCODE_BACK -> {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                 if (up) onBackKey()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                if (up) togglePlay()
+                if (up) sendKey("playpause")
                 return true
             }
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (up) seek(10); return true }
-            KeyEvent.KEYCODE_MEDIA_REWIND -> { if (up) seek(-10); return true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (up) sendKey("ff"); return true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { if (up) sendKey("rew"); return true }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /** Video in the WebView's own full-screen layer: Left/Right seek, Up/Down do nothing. */
+    private fun fullscreenArrow(arrow: String) {
+        when (arrow) {
+            "left" -> sendKey("rew")
+            "right" -> sendKey("ff")
+        }
     }
 
     private fun onBackKey() {
         when {
             fullscreenView != null -> {
-                web.evaluateJavascript("(function(){var d=document;if(d.exitFullscreen&&d.fullscreenElement){d.exitFullscreen();}" +
-                    "else if(d.webkitExitFullscreen){d.webkitExitFullscreen();}})()", null)
+                web.evaluateJavascript(
+                    "(function(){var d=document;if(d.exitFullscreen&&d.fullscreenElement){d.exitFullscreen();}" +
+                        "else if(d.webkitExitFullscreen){d.webkitExitFullscreen();}})()", null)
                 fullscreenCallback?.onCustomViewHidden()
             }
             offline -> finish()
+            else -> sendKey("back") { historyBackOrExit() }
+        }
+    }
+
+    private fun historyBackOrExit() {
+        when {
             web.canGoBack() -> web.goBack()
             SystemClock.uptimeMillis() - lastBackPress < 2000 -> finish()
             else -> {
@@ -238,66 +284,6 @@ class MainActivity : Activity() {
             }
         }
     }
-
-    // ------------------------------------------------------------------ pointer
-
-    private fun startMove(dx: Int = dirX, dy: Int = dirY) {
-        val wasIdle = dirX == 0 && dirY == 0
-        dirX = dx
-        dirY = dy
-        cursor.show()
-        if (wasIdle) {
-            heldFrames = 0
-            stepCursor()
-            handler.postDelayed(mover, FIRST_REPEAT_MS)
-        }
-    }
-
-    private fun stopMove(x: Boolean = false, y: Boolean = false) {
-        if (x) dirX = 0
-        if (y) dirY = 0
-        if (dirX == 0 && dirY == 0) {
-            handler.removeCallbacks(mover)
-            heldFrames = 0
-        }
-    }
-
-    private fun stepCursor() {
-        heldFrames++
-        val density = resources.displayMetrics.density
-        val speed = (BASE_SPEED + heldFrames * ACCEL).coerceAtMost(MAX_SPEED) * density
-        val pushedEdge = cursor.moveBy(dirX * speed, dirY * speed)
-        if (pushedEdge && dirY != 0) {
-            // Scroll whatever is under the pointer, falling back to the page itself.
-            val px = (speed * 2.5f / density).toInt() * dirY
-            web.evaluateJavascript(scrollJs(cursor.px / density, cursor.py / density, px), null)
-        }
-    }
-
-    private fun click() {
-        val target: View = fullscreenView ?: web
-        val t = SystemClock.uptimeMillis()
-        val x = cursor.px
-        val y = cursor.py
-        for ((action, time) in listOf(MotionEvent.ACTION_DOWN to t, MotionEvent.ACTION_UP to t + 60)) {
-            val ev = MotionEvent.obtain(t, time, action, x, y, 0)
-            ev.source = InputDevice.SOURCE_TOUCHSCREEN
-            target.dispatchTouchEvent(ev)
-            ev.recycle()
-        }
-        cursor.pulse()
-    }
-
-    // ------------------------------------------------------------------ video helpers
-
-    private fun togglePlay() = web.evaluateJavascript(
-        "(function(){var vs=document.querySelectorAll('video'),v=null;" +
-            "for(var i=0;i<vs.length;i++){if(vs[i].readyState>0){v=vs[i];break;}}" +
-            "v=v||vs[0];if(v){if(v.paused){v.play();}else{v.pause();}}})()", null)
-
-    private fun seek(seconds: Int) = web.evaluateJavascript(
-        "(function(){var v=document.querySelector('video');if(v){v.currentTime=Math.max(0,v.currentTime+($seconds));}})()",
-        null)
 
     private fun retry() {
         offline = false
@@ -308,7 +294,7 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemUi()
+        if (hasFocus && !editing) hideSystemUi()
     }
 
     override fun onPause() {
@@ -329,7 +315,6 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
@@ -351,28 +336,9 @@ class MainActivity : Activity() {
     """.trimIndent()
 
     companion object {
-        private const val FRAME_MS = 16L
-        private const val FIRST_REPEAT_MS = 180L
-        private const val BASE_SPEED = 3f
-        private const val ACCEL = 0.45f
-        private const val MAX_SPEED = 22f
+        private const val REPEAT_MS = 110L
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/131.0.0.0 Safari/537.36"
-
-        /** Scroll the nearest scrollable ancestor of the element at (x, y), else the window. */
-        private fun scrollJs(x: Float, y: Float, px: Int) = """
-            (function(){
-              var el = document.elementFromPoint($x, $y);
-              while (el && el !== document.body) {
-                var s = getComputedStyle(el);
-                if (/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight) {
-                  el.scrollBy(0, $px); return;
-                }
-                el = el.parentElement;
-              }
-              window.scrollBy(0, $px);
-            })()
-        """.trimIndent()
     }
 }

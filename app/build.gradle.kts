@@ -11,8 +11,8 @@ android {
         applicationId = "com.eeman.tvweb.hoichoi"
         minSdk = 19
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "2.0"
         // The site this launcher opens. Change it to wrap a different site.
         buildConfigField("String", "START_URL", "\"https://hoichoi.tv/\"")
     }
